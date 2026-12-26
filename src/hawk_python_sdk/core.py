@@ -104,8 +104,8 @@ class Hawk:
         context = dict(context) if isinstance(context, dict) else {'value': context}
         addons = self._call_safely(self._set_addons) or {}
 
-        if isinstance(exc, str):
-            title, event_type = exc, None
+        if not isinstance(exc, BaseException):
+            title, event_type = str(exc), None
         else:
             title, event_type = self._get_title(exc), exc_cls.__name__
             causes = self._get_causes(exc)
@@ -139,9 +139,15 @@ class Hawk:
             return json.dumps(event, **options)
         except ValueError:
             # NaN or circular reference in user data
-            payload = event['payload']
-            unsafe = {key: {'value': repr(payload[key])} for key in ('context', 'addons')}
-            return json.dumps({**event, 'payload': {**payload, **unsafe}}, **options)
+            payload = dict(event['payload'])
+
+            for key, value in payload.items():
+                try:
+                    json.dumps(value, **options)
+                except ValueError:
+                    payload[key] = {'value': repr(value)}
+
+            return json.dumps({**event, 'payload': payload}, **options)
 
     def send(self, event: Union[BaseException, str, None] = None, context=None, user=None):
         """
@@ -159,7 +165,7 @@ class Hawk:
         if event is None:
             return
 
-        tb = None if isinstance(event, str) else event.__traceback__ or current_tb
+        tb = event.__traceback__ or current_tb if isinstance(event, BaseException) else None
 
         self.handler(type(event), event, tb, context, user)
 
@@ -197,7 +203,10 @@ class Hawk:
 
     @staticmethod
     def _get_title(exc: BaseException) -> str:
-        return traceback.format_exception_only(type(exc), exc)[-1].strip()
+        lines = traceback.format_exception_only(type(exc), exc)
+
+        # Indented lines of SyntaxError go before the message, notes go after it
+        return next(line for line in lines if not line.startswith(' ')).strip()
 
     @staticmethod
     def _get_causes(exc: BaseException) -> list:

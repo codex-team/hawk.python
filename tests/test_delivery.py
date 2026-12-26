@@ -121,6 +121,32 @@ def test_context_that_is_not_json(collector):
     assert payloads[0]['context'] == {'at': '2026-01-02 00:00:00'}
 
 
+def test_broken_field_does_not_affect_others(collector):
+    Hawk(collector.settings).send(ValueError('x'), {'a': 1}, {'id': float('nan')})
+
+    payload = collector.payloads[0]
+    assert payload['user'] == {'value': "{'id': nan}"}
+    assert payload['context'] == {'a': 1}
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason='requires add_note')
+def test_title_ignores_notes(collector):
+    error = ValueError('x')
+    error.add_note('note')
+    Hawk(collector.settings).send(error)
+
+    assert collector.payloads[0]['title'] == 'ValueError: x'
+
+
+def test_syntax_error_title(collector):
+    try:
+        compile('a b', 'x.py', 'exec')
+    except SyntaxError as e:
+        Hawk(collector.settings).send(e)
+
+    assert collector.payloads[0]['title'].startswith('SyntaxError: invalid syntax')
+
+
 def test_before_send_cancels_event(collector):
     Hawk({**collector.settings, 'before_send': lambda event: False}).send(ValueError('x'))
 
@@ -150,6 +176,12 @@ def test_send_text(collector):
     Hawk(collector.settings).send('Something happened')
 
     assert collector.payloads[0]['title'] == 'Something happened'
+
+
+def test_send_other_type(collector):
+    Hawk(collector.settings).send(123)
+
+    assert collector.payloads[0]['title'] == '123'
 
 
 def test_send_without_exception(collector):

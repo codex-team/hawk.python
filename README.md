@@ -116,7 +116,7 @@ Parameters:
 | `release`            | str                              | optional     | Release name for Suspected Commits feature                                                |
 | `collector_endpoint` | string                           | optional     | Collector endpoint for sending event to                                                   |
 | `context`            | dict                             | optional     | Additional context to be send with every event                                            |
-| `before_send`        | Callable[[dict], Optional[bool]] | optional     | Filters event data before sending. Change the event in place or return `False` to drop it |
+| `before_send`        | Callable[[dict], Optional[bool]] | optional     | Filters event data before sending. Change the event in place or return `False` to drop it. `user` and nested `context` values are not copied: replace them, don't modify |
 
 ## Requirements
 
