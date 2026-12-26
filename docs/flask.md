@@ -39,7 +39,7 @@ See [this](../README.md#affected-user)
 
 ### Addons
 
-When some event handled by Flask Catcher, it adds some addons to the event data for Hawk.
+With `with_addons: True` Flask Catcher adds request data to the event. It can contain secrets, use `before_send` to remove them.
 
 | name      | type | description       |
 | --------- | ---- | ----------------- |
@@ -72,15 +72,15 @@ hawk = HawkFlask({
 
 Parameters:
 
-| name                 | type                      | required     | description                                                                  |
-| -------------------- | ------------------------- | ------------ | ---------------------------------------------------------------------------- |
-| `token`              | str                       | **required** | Your project's Integration Token                                             |
-| `release`            | str                       | optional     | Release name for Suspected Commits feature                                   |
-| `collector_endpoint` | string                    | optional     | Collector endpoint for sending event to                                      |
-| `context`            | dict                      | optional     | Additional context to be send with every event                               |
-| `before_send`        | Callable[[dict], None]    | optional     | This Method allows you to filter any data you don't want sending to Hawk     |
-| `set_user`           | Callable[[Request], User] | optional     | This Method allows you to set user for every request by flask request object |
-| `with_addons`        | bool                      | optional     | Add framework addons to event data                                           |
+| name                 | type                             | required     | description                                                                               |
+| -------------------- | -------------------------------- | ------------ | ----------------------------------------------------------------------------------------- |
+| `token`              | str                              | **required** | Your project's Integration Token                                                          |
+| `release`            | str                              | optional     | Release name for Suspected Commits feature                                                |
+| `collector_endpoint` | string                           | optional     | Collector endpoint for sending event to                                                   |
+| `context`            | dict                             | optional     | Additional context to be send with every event                                            |
+| `before_send`        | Callable[[dict], Optional[bool]] | optional     | Filters event data before sending. Change the event in place or return `False` to drop it. `user` and nested `context` values are not copied: replace them, don't modify |
+| `set_user`           | Callable[[Request], User]        | optional     | This Method allows you to set user for every request by flask request object              |
+| `with_addons`        | bool                             | optional     | Add request data to the event. Disabled by default                                        |
 
 ## Requirements
 

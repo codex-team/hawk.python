@@ -1,3 +1,4 @@
+httpx2
 pytest
 python-dotenv
 pytest-mock

@@ -22,7 +22,7 @@ Import Catcher module to your project.
 from hawk_python_sdk import Hawk
 ```
 
-Then enable Hawk Catcher with your token and domain.
+Then enable Hawk Catcher with your token.
 
 ```python
 hawk = Hawk(
@@ -33,7 +33,7 @@ Now all global errors would be sent to Hawk.
 
 ### Try-except
 
-If you want to catch errors in try-except blocks then use `hawk.catch()` in except:
+If you want to catch errors in try-except blocks then use `hawk.send()` in except:
 
 ```python
 try:
@@ -51,6 +51,12 @@ try:
     ...
 except:
     hawk.send(ValueError("error description"))
+```
+
+Text messages are supported too:
+
+```python
+hawk.send("Something went wrong")
 ```
 
 ### Event context
@@ -75,6 +81,12 @@ except:
     hawk.send(ValueError("error description"), {"params": "value"}, {"id": 123})
 ```
 
+### Delivery
+
+Events are sent from a background thread, so `hawk.send()` neither blocks your app nor raises errors. Pending events are sent on a normal exit, for up to 5 seconds. If the process can be stopped or frozen earlier (AWS Lambda, `multiprocessing.Process`, `os._exit()`), call `hawk.flush()` first.
+
+Delivery problems are written to the `hawk_python_sdk` logger.
+
 ## Init params
 
 To init Hawk Catcher just pass a project token.
@@ -94,15 +106,17 @@ hawk = Hawk({
 })
 ```
 
+An empty token turns the catcher off, for example in local development.
+
 Parameters:
 
-| name                 | type                   | required     | description                                                              |
-| -------------------- | ---------------------- | ------------ | ------------------------------------------------------------------------ |
-| `token`              | str                    | **required** | Your project's Integration Token                                         |
-| `release`            | str                    | optional     | Release name for Suspected Commits feature                               |
-| `collector_endpoint` | string                 | optional     | Collector endpoint for sending event to                                  |
-| `context`            | dict                   | optional     | Additional context to be send with every event                           |
-| `before_send`        | Callable[[dict], None] | optional     | This Method allows you to filter any data you don't want sending to Hawk |
+| name                 | type                             | required     | description                                                                               |
+| -------------------- | -------------------------------- | ------------ | ----------------------------------------------------------------------------------------- |
+| `token`              | str                              | **required** | Your project's Integration Token                                                          |
+| `release`            | str                              | optional     | Release name for Suspected Commits feature                                                |
+| `collector_endpoint` | string                           | optional     | Collector endpoint for sending event to                                                   |
+| `context`            | dict                             | optional     | Additional context to be send with every event                                            |
+| `before_send`        | Callable[[dict], Optional[bool]] | optional     | Filters event data before sending. Change the event in place or return `False` to drop it. `user` and nested `context` values are not copied: replace them, don't modify |
 
 ## Requirements
 
