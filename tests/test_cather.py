@@ -41,7 +41,9 @@ def test_settings_parsing():
         'collector_endpoint': sample_token_collector_endpoint,
         'release': None,
         'before_send': None,
-        'context': None
+        'context': None,
+        'set_user': None,
+        'with_addons': None
     }
 
     assert settings == right_settings

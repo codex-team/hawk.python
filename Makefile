@@ -15,8 +15,7 @@ help:
 	@echo "upload ------------- - Upload built python package on pypi server."
 
 install:
-	$(PIP) install -r requirements/dev.txt
-	$(PIP) install -r requirements/requirements.txt
+	$(PIP) install -e ".[flask,fastapi]" -r requirements/dev.txt
 	$(PYTHON) -m pip install --upgrade build twine
 
 test:
