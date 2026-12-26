@@ -11,3 +11,7 @@ def init(*args, **kwargs):
 
 def send(*args, **kwargs):
     hawk.send(*args, **kwargs)
+
+
+def flush(*args, **kwargs):
+    return hawk.flush(*args, **kwargs)

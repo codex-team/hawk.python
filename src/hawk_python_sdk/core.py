@@ -1,19 +1,23 @@
+import linecache
 import os
 import sys
 import traceback
 from typing import Union
 
-import requests
 from base64 import b64decode
 import json
 
 import hawk_python_sdk
 from hawk_python_sdk.errors import InvalidHawkToken
+from hawk_python_sdk.transport import logger, transport
 from hawk_python_sdk.types import HawkCatcherSettings, Addons, User
+
+MAX_BACKTRACE_FRAMES = 50
 
 
 class Hawk:
     params: HawkCatcherSettings = {}
+    _previous_excepthook = None
 
     def __init__(self, settings: Union[str, HawkCatcherSettings] = None):
         """
@@ -26,9 +30,25 @@ class Hawk:
             self.init(settings)
 
     def init(self, settings: Union[str, HawkCatcherSettings] = None):
-        self.params = self.get_params(settings)
+        self.params = self.get_params(settings) or {}
 
-        sys.excepthook = self.handler
+        if self.params:
+            self._install_excepthook()
+
+    def _install_excepthook(self):
+        if self._previous_excepthook is not None:
+            return
+
+        current = sys.excepthook
+        owner = getattr(current, '__self__', None)
+
+        # Replace the hook of another catcher instead of chaining to it, otherwise the error is sent twice
+        self._previous_excepthook = owner._previous_excepthook if isinstance(owner, Hawk) else current
+        sys.excepthook = self._excepthook
+
+    def _excepthook(self, exc_cls, exc, tb):
+        self.handler(exc_cls, exc, tb)
+        self._previous_excepthook(exc_cls, exc, tb)
 
     @staticmethod
     def get_params(settings) -> Union[HawkCatcherSettings, None]:
@@ -47,15 +67,16 @@ class Hawk:
             'release': settings.get('release'),
             'before_send': settings.get('before_send'),
             'context': settings.get('context', None),
-            'set_user': settings.get('set_user')
+            'set_user': settings.get('set_user'),
+            'with_addons': settings.get('with_addons')
         }
 
-    def handler(self, exc_cls: type, exc: Exception, tb: traceback, context=None, user=None):
+    def handler(self, exc_cls: type, exc: Union[BaseException, str], tb, context=None, user=None):
         """
-        Catch, prepare and send error
+        Catch, prepare and send error. Never raises, so it can't break the application
 
         :param exc_cls: error class
-        :param exc: exception
+        :param exc: exception or text message
         :param tb: exception traceback
         :param context: additional context to be send with event
         :param user: user information who faced with that event
@@ -63,31 +84,42 @@ class Hawk:
 
         if not self.params:
             return
-        
+
+        try:
+            event = self._prepare_event(exc_cls, exc, tb, context, user)
+
+            if self.params['before_send'] is not None and self.params['before_send'](event) is False:
+                return
+
+            self.send_to_collector(event)
+        except Exception as e:
+            logger.warning('[Hawk] Event dropped: %r', e)
+
+    def _prepare_event(self, exc_cls, exc, tb, context, user) -> dict:
         # in case passed context is empty set default from config
         if context is None:
             context = self.params.get('context')
 
-        ex_message = traceback.format_exception_only(exc_cls, exc)[-1]
-        ex_message = ex_message.strip()
-        backtrace = tb and Hawk.parse_traceback(tb)
-        addons = self._set_addons()
+        # Copy to keep before_send from changing the object owned by the application
+        context = dict(context) if isinstance(context, dict) else {'value': context}
+        addons = self._call_safely(self._set_addons) or {}
 
-        if not (type(context) is dict):
-            context = {
-                'value': context
-            }
+        if isinstance(exc, str):
+            title, event_type = exc, None
+        else:
+            title, event_type = self._get_title(exc), exc_cls.__name__
+            causes = self._get_causes(exc)
 
-        if addons is None:
-            addons = {}
+            if causes:
+                addons['causes'] = causes
 
-        event = {
+        return {
             'token': self.params['token'],
             'catcherType': 'errors/python',
             'payload': {
-                'title': ex_message,
-                'type': exc_cls.__name__,
-                'backtrace': backtrace,
+                'title': title,
+                'type': event_type,
+                'backtrace': tb and Hawk.parse_traceback(tb),
                 'release': self.params['release'],
                 'context': context,
                 'catcherVersion': hawk_python_sdk.__version__,
@@ -96,85 +128,119 @@ class Hawk:
             }
         }
 
-        if self.params['before_send'] is not None:
-            self.params['before_send'](event)
-
-        self.send_to_collector(event)
-
     def send_to_collector(self, event):
-        try:
-            url = f'{self.params["collector_endpoint"]}'
-            r = requests.post(url, json=event)
-            response = r.content.decode('utf-8')
-            print('[Hawk] Response: %s' % response)
-        except Exception as e:
-            print('[Hawk] Can\'t send error cause of %s' % e)
+        transport.send(self.params['collector_endpoint'], self._serialize(event))
 
-    def send(self, event: Exception = None, context=None, user=None):
+    @staticmethod
+    def _serialize(event) -> str:
+        options = {'default': str, 'skipkeys': True, 'allow_nan': False}
+
+        try:
+            return json.dumps(event, **options)
+        except ValueError:
+            # NaN or circular reference in user data
+            payload = event['payload']
+            unsafe = {key: {'value': repr(payload[key])} for key in ('context', 'addons')}
+            return json.dumps({**event, 'payload': {**payload, **unsafe}}, **options)
+
+    def send(self, event: Union[BaseException, str, None] = None, context=None, user=None):
         """
         Method for manually send error to Hawk
-        :param event: event to send
+        :param event: exception or text message, the exception being handled by default
         :param context: additional context to send with error
         :param user: user information who faced with that event
         """
 
-        exc_cls, exc, tb = sys.exc_info()
+        _, current, current_tb = sys.exc_info()
 
-        if event is not None:
-            self.handler(type(event), event, tb, context, user)
-        else:
-            self.handler(exc_cls, exc, tb, context, user)
+        if event is None:
+            event = current
+
+        if event is None:
+            return
+
+        tb = None if isinstance(event, str) else event.__traceback__ or current_tb
+
+        self.handler(type(event), event, tb, context, user)
+
+    @staticmethod
+    def flush(timeout: float = 5) -> bool:
+        """
+        Wait until all queued events are sent
+        :param timeout: max seconds to wait
+        :return: False if some events are still not sent
+        """
+        return transport.flush(timeout)
 
     def _set_addons(self) -> Union[Addons, None]:
         """
         Set framework addons to send with error
         """
         return None
-    
+
     def _set_user(self, request) -> Union[User, None]:
         """
         Set user information by set_user callback
         """
-        user = None
+        if self.params.get('set_user') is None:
+            return None
 
-        if self.params.get('set_user') is not None:
-            user = self.params['set_user'](request)
+        return self._call_safely(self.params['set_user'], request)
 
-        return user
-    
+    @staticmethod
+    def _call_safely(func, *args):
+        try:
+            return func(*args)
+        except Exception as e:
+            logger.warning('[Hawk] Event data is incomplete: %r', e)
+            return None
+
+    @staticmethod
+    def _get_title(exc: BaseException) -> str:
+        return traceback.format_exception_only(type(exc), exc)[-1].strip()
+
+    @staticmethod
+    def _get_causes(exc: BaseException) -> list:
+        """
+        Return exceptions that led to this one (raise ... from), the closest first
+        """
+        causes = []
+        seen = {id(exc)}
+
+        while True:
+            if exc.__cause__ is not None or exc.__suppress_context__:
+                exc = exc.__cause__
+            else:
+                exc = exc.__context__
+
+            if exc is None or id(exc) in seen:
+                return causes
+
+            seen.add(id(exc))
+            frames = traceback.extract_tb(exc.__traceback__)[-MAX_BACKTRACE_FRAMES:]
+            causes.append({
+                'title': Hawk._get_title(exc),
+                'backtrace': [f'{frame.filename}:{frame.lineno} {frame.name}' for frame in reversed(frames)]
+            })
 
     @staticmethod
     def parse_traceback(tb):
-        error_frame = tb
-        while error_frame.tb_next is not None:
-            error_frame = error_frame.tb_next
-
-        # todo: what for?
-        # noinspection PyUnusedLocal
-        file = error_frame.tb_frame.f_code.co_filename
-        # noinspection PyUnusedLocal
-        line = error_frame.tb_lineno
-
-        stack = traceback.extract_tb(tb)
-
+        """
+        Return frames with source code, the latest call first
+        """
         backtrace = []
 
-        # summary - https://docs.python.org/3/library/traceback.html#traceback.FrameSummary
-        for summary in stack:
-            callee = {
-                'file': os.path.abspath(summary.filename),
-                'line': summary.lineno,
-                'function': summary.name,
-            }
+        for frame, line in list(traceback.walk_tb(tb))[-MAX_BACKTRACE_FRAMES:]:
+            filename = frame.f_code.co_filename
 
-            # Get part of file near string with error
-            callee['sourceCode'] = Hawk.get_near_filelines(callee['file'], callee['line'])
-            backtrace.append(callee)
+            backtrace.append({
+                'file': filename if filename.startswith('<') else os.path.abspath(filename),
+                'line': line,
+                'function': frame.f_code.co_name,
+                'sourceCode': Hawk.get_near_filelines(filename, line, module_globals=frame.f_globals)
+            })
 
-        # Reverse stack to have the latest call at the top
-        backtrace = tuple(reversed(backtrace))
-
-        return backtrace
+        return tuple(reversed(backtrace))
 
     @staticmethod
     def get_collector_endpoint(token):
@@ -191,19 +257,21 @@ class Hawk:
         return f'https://{integration_id}.k1.hawk.so'
 
     @staticmethod
-    def get_near_filelines(filepath, line, margin=10):
+    def get_near_filelines(filepath, line, margin=10, module_globals=None):
         """
         Return part of file near the string with error
 
         :param filepath: path to file
         :param line: error line
         :param margin: get that number of strings above and below error
-        :return trace: tuple
+        :param module_globals: globals of the module, to read sources from archives
+        :return: list of lines, empty if the source is not available
         """
-        # Read file and strip right spaces
-        with open(filepath) as file:
-            content = file.readlines()
-            content = [x.rstrip() for x in content]
+        linecache.checkcache(filepath)
+        content = [x.rstrip() for x in linecache.getlines(filepath, module_globals)]
+
+        if line is None:
+            return []
 
         # Calculate upper and lower strings for code fragment
 
@@ -234,11 +302,6 @@ class Hawk:
         # End is the last line of code fragment in array plus 1
         # or the number of code lines in file
         end = min(len(content), error_line_in_array + margin + 1)
-
-        # todo: what for?
-        # Cycle index for line number
-        # noinspection PyUnusedLocal
-        index = 1
 
         # Get cut of original file
         lines = content[start:end]

@@ -2,14 +2,10 @@ from hawk_python_sdk.types import HawkCatcherSettings
 from ...core import Hawk
 from hawk_python_sdk.modules.fastapi.types import FastapiSettings, FastapiAddons
 from starlette.types import ASGIApp, Receive, Scope, Send
-from starlette.requests import Request
-from starlette.middleware.base import BaseHTTPMiddleware
 from typing import Union
 from hawk_python_sdk.errors import ModuleError
-import asyncio
 from contextvars import ContextVar
 from fastapi import Request
-import asyncio
 
 # Variable for saving current request, work with async tasks
 current_request: ContextVar[Union[Request, None]] = ContextVar("current_request", default=None)
@@ -18,10 +14,13 @@ current_request: ContextVar[Union[Request, None]] = ContextVar("current_request"
 # class for catching errors in fastapi app
 class HawkFastapi(Hawk):
     params: FastapiSettings = {}
-        
+
     def init(self, settings: Union[str, FastapiSettings] = None):
-        self.params = self.get_params(settings)
-    
+        self.params = self.get_params(settings) or {}
+
+        if not self.params:
+            return
+
         if self.params.get('app_instance') is None:
             raise ModuleError('Fastapi app instance not passed to HawkFastapi')
 
@@ -47,17 +46,17 @@ class HawkFastapi(Hawk):
                     try:
                         await self.app(scope, receive, send)
                     except Exception as err:
-                        return send_func(err)
+                        send_func(err)
+                        raise
                 else:
                     await self.app(scope, receive, send)
-                return None
 
         return StarletteMiddleware
 
-    def send(self, event: Exception = None, context=None, user=None):
+    def send(self, event: Union[BaseException, str, None] = None, context=None, user=None):
         """
-        Method for manually send error to Hawk, make it async for starlette
-        :param exception: exception
+        Method for manually send error to Hawk
+        :param event: exception or text message, the exception being handled by default
         :param context: additional context to send with error
         :param user: user information who faced with that event
         """
@@ -68,11 +67,11 @@ class HawkFastapi(Hawk):
             user = self._set_user(request)
 
         return super().send(event, context, user)
-    
+
     def _set_addons(self) -> Union[FastapiAddons, None]:
         request = current_request.get()
 
-        if request is None:
+        if request is None or self.params['with_addons'] is False:
             return None
 
         return {
@@ -84,7 +83,7 @@ class HawkFastapi(Hawk):
                 'params': dict(request.query_params)
             }
         }
-    
+
     @staticmethod
     def get_params(settings) -> FastapiSettings | None:
         hawk_params = Hawk.get_params(settings)
@@ -94,5 +93,5 @@ class HawkFastapi(Hawk):
 
         return {
             **hawk_params,
-            'app_instance': settings.get('app_instance'),
+            'app_instance': settings.get('app_instance') if isinstance(settings, dict) else None,
         }

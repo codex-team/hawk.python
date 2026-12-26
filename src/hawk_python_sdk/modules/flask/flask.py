@@ -5,7 +5,7 @@ from hawk_python_sdk.errors import ModuleError
 
 try:
     from flask.signals import got_request_exception
-    from flask import Flask, request
+    from flask import Flask, has_request_context, request
 except ImportError:
     raise ModuleError("Flask is not installed")
 
@@ -14,30 +14,21 @@ class HawkFlask(Hawk):
     params: FlaskSettings = {}
 
     def init(self, settings: Union[str, FlaskSettings] = None) -> None:
-        self.params = self.get_params(settings)
-        got_request_exception.connect(self._handle_request_exception)
+        self.params = self.get_params(settings) or {}
 
-    @staticmethod
-    def get_params(settings) -> Union[FlaskSettings, None]:
-        hawk_params = Hawk.get_params(settings)
+        if self.params:
+            # Strong reference: the catcher is often a local variable of an app factory
+            got_request_exception.connect(self._handle_request_exception, weak=False)
 
-        if hawk_params is None:
-            return None
-
-        return {
-            **hawk_params,
-            'set_user': settings.get('set_user'),
-        }
-    
-    def send(self, exception, context=None, user=None):
+    def send(self, exception=None, context=None, user=None):
         """
         Method for manually send error to Hawk
-        :param exception: exception
+        :param exception: exception or text message, the exception being handled by default
         :param context: additional context to send with error
         :param user: user information who faced with that event
         """
 
-        if (user is None) and (request):
+        if user is None and has_request_context():
             user = self._set_user(request)
 
         super().send(exception, context, user)
@@ -50,32 +41,23 @@ class HawkFlask(Hawk):
         :param exception: exception
         """
 
-        user = self._set_user(request)
-
-        ctx = self.params.get('context', None)
-
-        self.send(exception, ctx, user)
+        self.send(exception)
 
     def _set_addons(self) -> Union[Addons, None]:
         """
         Set flask addons to send with error
         """
-        addons: Union[Addons, None] = None
+        if not self.params.get('with_addons') or not has_request_context():
+            return None
 
-        if self.params.get('with_addons') == True:
-            headers = dict(request.headers)
-            cookies = dict(request.cookies)
-
-            addons = {
-                'flask': {
-                    'url': request.url,
-                    'method': request.method,
-                    'headers': headers,
-                    'cookies': cookies,
-                    'params': request.args,
-                    'form': request.form,
-                    'json': request.json
-                }
+        return {
+            'flask': {
+                'url': request.url,
+                'method': request.method,
+                'headers': dict(request.headers),
+                'cookies': dict(request.cookies),
+                'params': request.args.to_dict(),
+                'form': request.form.to_dict(),
+                'json': request.get_json(silent=True)
             }
-
-        return addons
+        }

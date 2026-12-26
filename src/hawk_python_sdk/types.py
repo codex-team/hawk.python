@@ -1,4 +1,4 @@
-from typing import TypedDict, Callable, TypeVar, Generic
+from typing import TypedDict, Callable, TypeVar, Generic, Union
 
 
 T = TypeVar('T')
@@ -17,7 +17,7 @@ class HawkCatcherSettings(Generic[T]):
     token: str  # Hawk integration token
     collector_endpoint: str  # Collector endpoint for sending event to
     release: str  # Release name for Suspected Commits feature
-    before_send: Callable[[dict], None]  # This hook allows you to filter any data you don't want sending to Hawk
+    before_send: Callable[[dict], Union[bool, None]]  # Filters event data, return False to drop the event
     context: dict  # Additional context to be send with event
     with_addons: bool  # This parameter points if you want to send framework data with error (cookies, headers, params, form, json)
 
@@ -27,7 +27,7 @@ class HawkCatcherSettings(Generic[T]):
         token: str,
         collector_endpoint: str,
         release: str,
-        before_send: Callable[[dict], None],
+        before_send: Callable[[dict], Union[bool, None]],
         context: dict,
         with_addons: bool,
         set_user: Callable[[T], User]
